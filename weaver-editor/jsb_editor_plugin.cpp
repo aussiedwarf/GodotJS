@@ -2,8 +2,11 @@
 #include "jsb_docked_panel.h"
 #include "jsb_export_plugin.h"
 
-#if GODOT_4_7_OR_NEWER
+#include "scene/main/scene_tree.h"
 #include "core/object/callable_mp.h"
+
+#if GODOT_4_7_OR_NEWER
+#include "servers/display/display_server.h"
 #endif
 
 #define JSB_TYPE_ROOT "typings"

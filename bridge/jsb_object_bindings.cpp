@@ -5,6 +5,10 @@
 #include "../weaver/jsb_script_instance.h"
 #include "../weaver/jsb_script_language.h"
 
+#if GODOT_4_7_OR_NEWER
+#include "core/object/gdtype.h"
+#endif
+
 namespace jsb
 {
     static Variant::Type sanitize_return_type(const Variant::Type p_metadata_type, const Variant& p_return_value)
@@ -24,9 +28,15 @@ namespace jsb
 
         jsb_check(p_class_info);
 
-        String class_name = internal::NamingUtil::get_class_name(p_class_info->name);
+#if GODOT_4_7_OR_NEWER
+        const StringName godot_class_name = p_class_info->gdtype->get_name();
+#else
+        const StringName godot_class_name = p_class_info->name;
+#endif
+
+        String class_name = internal::NamingUtil::get_class_name(godot_class_name);
         const NativeClassID class_id = p_env->add_native_class(NativeClassType::GodotObject, class_name);
-        JSB_LOG(VeryVerbose, "expose godot type %s(%d) as %s", p_class_info->name, class_id, class_name);
+        JSB_LOG(VeryVerbose, "expose godot type %s(%d) as %s", godot_class_name, class_id, class_name);
 
         // construct type template
         {
@@ -34,7 +44,7 @@ namespace jsb
             impl::ClassBuilder class_builder = ObjectTemplate::create(p_env, class_id);
 
             //NOTE all singleton object will overwrite the class itself in 'godot' module, so we need make all things defined on PrototypeTemplate.
-            const bool is_singleton_class = Engine::get_singleton()->has_singleton(p_class_info->name);
+            const bool is_singleton_class = Engine::get_singleton()->has_singleton(godot_class_name);
             auto static_builder = is_singleton_class ? class_builder.Instance() : class_builder.Static();
 
 #if JSB_EXCLUDE_GETSET_METHODS
@@ -95,14 +105,18 @@ namespace jsb
                 }
             }
 
-             if (p_class_info->name == jsb_string_name(Object))
+             if (godot_class_name == jsb_string_name(Object))
              {
                  // class: special methods
                  class_builder.Instance().Method(jsb_literal(free), _godot_object_free);
              }
 
              // class: signals
+#if GODOT_4_7_OR_NEWER
+             for (const KeyValue<StringName, const MethodInfo*>& pair : p_class_info->gdtype->get_signal_map(true))
+#else
              for (const KeyValue<StringName, MethodInfo>& pair : p_class_info->signal_map)
+#endif
              {
                  v8::HandleScope handle_scope_for_signal(isolate);
                  String signal_name = internal::NamingUtil::get_member_name(pair.key);
@@ -113,6 +127,21 @@ namespace jsb
              HashSet<StringName> enum_consts;
 
              // class: enum (nested in class)
+#if GODOT_4_7_OR_NEWER
+             for (const KeyValue<StringName, const GDType::EnumInfo*>& pair : p_class_info->gdtype->get_enum_map(true))
+             {
+                 v8::HandleScope handle_scope_for_enum(isolate);
+                 impl::ClassBuilder::EnumDeclaration enumeration = static_builder.Enum(internal::NamingUtil::get_enum_name(pair.key));
+                 for (const KeyValue<StringName, int64_t>& enum_kv : pair.value->values)
+                 {
+                     const StringName& enum_value_name = enum_kv.key;
+                     const String& js_enum_name = internal::NamingUtil::get_enum_value_name(enum_value_name);
+                     jsb_not_implemented(js_enum_name.contains("."), "hierarchically nested definition is currently not supported");
+                     enumeration.Value(js_enum_name, enum_kv.value);
+                     enum_consts.insert(enum_value_name);
+                 }
+             }
+#else
              for (const KeyValue<StringName, ClassDB::ClassInfo::EnumInfo>& pair : p_class_info->enum_map)
              {
                  v8::HandleScope handle_scope_for_enum(isolate);
@@ -127,9 +156,14 @@ namespace jsb
                      enum_consts.insert(enum_value_name);
                  }
              }
+#endif
 
              // class: constants
+#if GODOT_4_7_OR_NEWER
+             for (const KeyValue<StringName, int64_t>& pair : p_class_info->gdtype->get_integer_constant_map(true))
+#else
              for (const KeyValue<StringName, int64_t>& pair : p_class_info->constant_map)
+#endif
              {
                  if (enum_consts.has(pair.key)) continue;
                  const String& js_const_name = (String) internal::NamingUtil::get_constant_name(pair.key);
@@ -148,7 +182,11 @@ namespace jsb
                 // It's safe to expect that the base class is fully built,
                 // because single inheritance is used in Godot (which means a reflect_bind class will only be accessed until it's fully built).
                 class_builder.Inherit(super_class_info->clazz);
-                JSB_LOG(VeryVerbose, "%s (%d) extends %s (%d)", p_class_info->name, class_id, p_class_info->inherits_ptr->name, super_class_id);
+#if GODOT_4_7_OR_NEWER
+                JSB_LOG(VeryVerbose, "%s (%d) extends %s (%d)", godot_class_name, class_id, p_class_info->gdtype->get_super_type_name(), super_class_id);
+#else
+                JSB_LOG(VeryVerbose, "%s (%d) extends %s (%d)", godot_class_name, class_id, p_class_info->inherits_ptr->name, super_class_id);
+#endif
             }
 
             // preparation for return
@@ -157,8 +195,8 @@ namespace jsb
 
                 class_info->clazz = class_builder.Build();
                 jsb_check(!class_info->clazz.IsEmpty());
-                jsb_check(class_info->name == internal::NamingUtil::get_class_name(p_class_info->name));
-                JSB_LOG(VeryVerbose, "build class info %s (%d) exposed as %s, addr: %s", p_class_info->name, class_id, class_info->name, class_info.ptr());
+                jsb_check(class_info->name == internal::NamingUtil::get_class_name(godot_class_name));
+                JSB_LOG(VeryVerbose, "build class info %s (%d) exposed as %s, addr: %s", godot_class_name, class_id, class_info->name, class_info.ptr());
                 if (r_class_id) *r_class_id = class_id;
                 return class_info;
             }

@@ -7,6 +7,13 @@
 #include "modules/GodotJS/weaver-editor/jsb_editor_plugin.h"
 #endif
 
+#if GODOT_4_7_OR_NEWER
+#include "core/object/gdtype.h"
+using EnumInfoType = GDType::EnumInfo;
+#else
+using EnumInfoType = ClassDB::ClassInfo::EnumInfo;
+#endif
+
 #if GODOT_4_6_OR_NEWER
 using ConstantHashMap = AHashMap<StringName, int64_t>;
 #else
@@ -315,30 +322,56 @@ namespace jsb
             }
         }
 
-        void build_enum_info(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const Variant::Type variant, const StringName &enum_name, const ClassDB::ClassInfo::EnumInfo& enum_info, const v8::Local<v8::Object>& object)
+        void build_enum_info(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const Variant::Type variant, const StringName &enum_name, const EnumInfoType& enum_info, const v8::Local<v8::Object>& object)
         {
             v8::Local<v8::Object> values_object = v8::Object::New(isolate);
-            int index = 0;
-            for (List<StringName>::ConstIterator it = enum_info.constants.begin(); it != enum_info.constants.end(); ++it, ++index)
+
+            LocalVector<StringName> enum_value_names;
+#if GODOT_4_7_OR_NEWER
+            for (const KeyValue<StringName, int64_t>& enum_kv : enum_info.values)
             {
-                const String name = internal::NamingUtil::get_enum_value_name(*it);
+                enum_value_names.push_back(enum_kv.key);
+            }
+#else
+            for (const StringName& enum_value_name : enum_info.constants)
+            {
+                enum_value_names.push_back(enum_value_name);
+            }
+#endif
+
+            for (const StringName& enum_value_name : enum_value_names)
+            {
+                const String name = internal::NamingUtil::get_enum_value_name(enum_value_name);
                 bool valid = true;
-                int value = Variant::get_enum_value(variant, enum_name, *it, &valid);
+                const int value = Variant::get_enum_value(variant, enum_name, enum_value_name, &valid);
                 values_object->Set(context, impl::Helper::new_string(isolate, name), v8::Number::New(isolate, value)).Check();
             }
             set_field(isolate, context, object, "literals", values_object);
             set_field(isolate, context, object, JSB_GET_FIELD_NAME_PRESET(enum_info, is_bitfield));
         }
 
-        void build_enum_info(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const ConstantHashMap& constants, const StringName &enum_name, const ClassDB::ClassInfo::EnumInfo& enum_info, const v8::Local<v8::Object>& object)
+        void build_enum_info(v8::Isolate* isolate, const v8::Local<v8::Context>& context, const ConstantHashMap& constants, const StringName &enum_name, const EnumInfoType& enum_info, const v8::Local<v8::Object>& object)
         {
             v8::Local<v8::Object> values_object = v8::Object::New(isolate);
-            int index = 0;
-            for (List<StringName>::ConstIterator it = enum_info.constants.begin(); it != enum_info.constants.end(); ++it, ++index)
+
+            LocalVector<Pair<StringName, int64_t>> enum_values;
+#if GODOT_4_7_OR_NEWER
+            (void) constants;
+            for (const KeyValue<StringName, int64_t>& enum_kv : enum_info.values)
             {
-                int64_t value = constants.get(*it);
-                const String name = internal::NamingUtil::get_enum_value_name(*it);
-                values_object->Set(context, impl::Helper::new_string(isolate, name), v8::Number::New(isolate, value)).Check();
+                enum_values.push_back(Pair<StringName, int64_t>(enum_kv.key, enum_kv.value));
+            }
+#else
+            for (const StringName& enum_value_name : enum_info.constants)
+            {
+                enum_values.push_back(Pair<StringName, int64_t>(enum_value_name, constants.get(enum_value_name)));
+            }
+#endif
+
+            for (const Pair<StringName, int64_t>& enum_value : enum_values)
+            {
+                const String name = internal::NamingUtil::get_enum_value_name(enum_value.first);
+                values_object->Set(context, impl::Helper::new_string(isolate, name), v8::Number::New(isolate, enum_value.second)).Check();
             }
             set_field(isolate, context, object, "literals", values_object);
             set_field(isolate, context, object, JSB_GET_FIELD_NAME_PRESET(enum_info, is_bitfield));
@@ -361,7 +394,11 @@ namespace jsb
             const ClassDB::ClassInfo& class_info = class_it->value;
             set_field(isolate, context, class_info_obj, "name", internal::NamingUtil::get_class_name(class_name));
             set_field(isolate, context, class_info_obj, "internal_name", class_name);
+#if GODOT_4_7_OR_NEWER
+            set_field(isolate, context, class_info_obj, "super", internal::NamingUtil::get_class_name(class_info.gdtype->get_super_type_name()));
+#else
             set_field(isolate, context, class_info_obj, "super", internal::NamingUtil::get_class_name(class_info.inherits));
+#endif
 
 #if JSB_EXCLUDE_GETSET_METHODS
             HashSet<StringName> omitted_methods;
@@ -480,6 +517,25 @@ namespace jsb
             }
 
             // class: enums
+#if GODOT_4_7_OR_NEWER
+            {
+                JSB_HANDLE_SCOPE(isolate);
+                const AHashMap<StringName, const GDType::EnumInfo*>& enum_map = class_info.gdtype->get_enum_map(true);
+                const ConstantHashMap& constants = class_info.gdtype->get_integer_constant_map(true);
+                v8::Local<v8::Array> enums_obj = v8::Array::New(isolate, (int) enum_map.size());
+                set_field(isolate, context, class_info_obj, "enums", enums_obj);
+                int index = 0;
+                for (const KeyValue<StringName, const GDType::EnumInfo*>& pair : enum_map)
+                {
+                    JSB_HANDLE_SCOPE(isolate);
+                    const GDType::EnumInfo& enum_info = *pair.value;
+                    v8::Local<v8::Object> enum_info_obj = v8::Object::New(isolate);
+                    set_field(isolate, context, enum_info_obj, "name", internal::NamingUtil::get_enum_name(pair.key));
+                    build_enum_info(isolate, context, constants, pair.key, enum_info, enum_info_obj);
+                    enums_obj->Set(context, index++, enum_info_obj).Check();
+                }
+            }
+#else
             {
                 JSB_HANDLE_SCOPE(isolate);
                 v8::Local<v8::Array> enums_obj = v8::Array::New(isolate, (int) class_info.enum_map.size());
@@ -496,15 +552,21 @@ namespace jsb
                     enums_obj->Set(context, index++, enum_info_obj).Check();
                 }
             }
+#endif
 
             // class: constants (int only)
             {
                 JSB_HANDLE_SCOPE(isolate);
 
-                v8::Local<v8::Array> constants_obj = v8::Array::New(isolate, (int) class_info.constant_map.size());
+#if GODOT_4_7_OR_NEWER
+                const ConstantHashMap& constant_map = class_info.gdtype->get_integer_constant_map(true);
+#else
+                const ConstantHashMap& constant_map = class_info.constant_map;
+#endif
+                v8::Local<v8::Array> constants_obj = v8::Array::New(isolate, (int) constant_map.size());
                 set_field(isolate, context, class_info_obj, "constants", constants_obj);
                 int index = 0;
-                for (const KeyValue<StringName, int64_t>& pair : class_info.constant_map)
+                for (const KeyValue<StringName, int64_t>& pair : constant_map)
                 {
                     JSB_HANDLE_SCOPE(isolate);
                     v8::Local<v8::Object> constant_info_obj = v8::Object::New(isolate);
@@ -518,16 +580,27 @@ namespace jsb
             {
                 JSB_HANDLE_SCOPE(isolate);
 
-                v8::Local<v8::Array> signals_obj = v8::Array::New(isolate, (int) class_info.signal_map.size());
+#if GODOT_4_7_OR_NEWER
+                using SignalEntry = KeyValue<StringName, const MethodInfo*>;
+                const AHashMap<StringName, const MethodInfo*>& signal_map = class_info.gdtype->get_signal_map(true);
+#else
+                using SignalEntry = KeyValue<StringName, MethodInfo>;
+                const HashMap<StringName, MethodInfo>& signal_map = class_info.signal_map;
+#endif
+                v8::Local<v8::Array> signals_obj = v8::Array::New(isolate, (int) signal_map.size());
                 set_field(isolate, context, class_info_obj, "signals", signals_obj);
                 int index = 0;
-                for (const KeyValue<StringName, MethodInfo>& pair : class_info.signal_map)
+                for (const SignalEntry& pair : signal_map)
                 {
                     JSB_HANDLE_SCOPE(isolate);
                     v8::Local<v8::Object> signal_info_obj = v8::Object::New(isolate);
                     set_field(isolate, context, signal_info_obj, "internal_name", pair.key);
                     set_field(isolate, context, signal_info_obj, "name", internal::NamingUtil::get_member_name(pair.key));
+#if GODOT_4_7_OR_NEWER
+                    build_signal_info(isolate, context, *pair.value, signal_info_obj);
+#else
                     build_signal_info(isolate, context, pair.value, signal_info_obj);
+#endif
                     signals_obj->Set(context, index++, signal_info_obj).Check();
                 }
             }
@@ -725,10 +798,16 @@ namespace jsb
                 JSB_HANDLE_SCOPE(isolate);
                 List<StringName> enumerations;
                 Variant::get_enumerations_for_enum(TYPE, enum_name, &enumerations);
-                ClassDB::ClassInfo::EnumInfo enum_info;
+                EnumInfoType enum_info;
                 for (const StringName& enumeration : enumerations)
                 {
+#if GODOT_4_7_OR_NEWER
+                    // Only the member names are used; build_enum_info resolves each
+                    // value via Variant::get_enum_value.
+                    enum_info.values.insert(enumeration, 0);
+#else
                     enum_info.constants.push_back(enumeration);
+#endif
                 }
                 v8::Local<v8::Object> enum_info_obj = v8::Object::New(isolate);
                 set_field(isolate, context, enum_info_obj, "name", enum_name);
@@ -840,10 +919,16 @@ namespace jsb
                 JSB_HANDLE_SCOPE(isolate);
                 List<StringName> enumerations;
                 Variant::get_enumerations_for_enum(TYPE, enum_name, &enumerations);
-                ClassDB::ClassInfo::EnumInfo enum_info;
+                EnumInfoType enum_info;
                 for (const StringName& enumeration : enumerations)
                 {
+#if GODOT_4_7_OR_NEWER
+                    // Only the member names are used; build_enum_info resolves each
+                    // value via Variant::get_enum_value.
+                    enum_info.values.insert(enumeration, 0);
+#else
                     enum_info.constants.push_back(enumeration);
+#endif
                 }
                 v8::Local<v8::Object> enum_info_obj = v8::Object::New(isolate);
                 set_field(isolate, context, enum_info_obj, "name", enum_name);

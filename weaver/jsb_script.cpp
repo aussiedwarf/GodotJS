@@ -176,7 +176,6 @@ ScriptInstance* GodotJSScript::instance_construct(Object* p_this, bool p_is_temp
         shadow_instance->owner_ = p_this;
         shadow_instance->script_ = Ref(this);
 
-        // ensure `GodotJSScript::instance_has(obj)` works properly even if a shadow instance is used.
         {
             MutexLock lock(GodotJSScriptLanguage::get_singleton()->mutex_);
             instances_.insert(shadow_instance->owner_);
@@ -471,12 +470,14 @@ bool GodotJSScript::has_static_method(const StringName& p_method) const
     return false;
 }
 
+#if !GODOT_4_7_OR_NEWER
 bool GodotJSScript::instance_has(const Object* p_this) const
 {
     jsb_check(loaded_);
     MutexLock lock(GodotJSScriptLanguage::get_singleton()->mutex_);
     return instances_.has(const_cast<Object*>(p_this));
 }
+#endif
 
 Error GodotJSScript::load_source_code(const String &p_path)
 {

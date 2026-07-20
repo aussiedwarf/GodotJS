@@ -32,6 +32,10 @@
 #include "core/os/thread_safe.h"
 #include "scene/main/node.h"
 
+#if GODOT_4_7_OR_NEWER
+#include "core/object/gdtype.h"
+#endif
+
 //TODO remove this
 #include "../weaver/jsb_script.h"
 #include "modules/GodotJS/weaver/jsb_script_instance.h"
@@ -1604,7 +1608,11 @@ namespace jsb
             return nullptr;
         }
 
+#if GODOT_4_7_OR_NEWER
+        String class_name = internal::NamingUtil::get_class_name(p_class_info->gdtype->get_name());
+#else
         String class_name = internal::NamingUtil::get_class_name(p_class_info->name);
+#endif
 
         if (const NativeClassID* it = godot_classes_index_.getptr(class_name))
         {
